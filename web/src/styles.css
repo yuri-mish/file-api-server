@@ -1,0 +1,143 @@
+:root {
+  --bg: #f6f7f9; --card: #fff; --line: #e3e6ea; --text: #1d2228; --muted: #6b7682;
+  --accent: #2f6fdb; --danger: #c0392b; --ok: #2d8a4e; --warn: #b8860b;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.mono, code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+.muted { color: var(--muted); font-weight: 400; }
+.hint { color: var(--muted); font-size: 12.5px; display: block; margin-top: 4px; }
+.center-text { text-align: center; }
+
+header {
+  background: var(--card); border-bottom: 1px solid var(--line); padding: 12px 20px;
+  display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 2;
+}
+header .right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+main { max-width: 1400px; margin: 22px auto; padding: 0 20px 60px; }
+
+/* Ліворуч ключ і бакети, праворуч файли. На вузькому екрані — одна колонка. */
+.split { display: grid; grid-template-columns: minmax(320px, 440px) 1fr; gap: 18px; align-items: start; }
+.col > .card:last-child { margin-bottom: 0; }
+@media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
+
+.center { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 18px; }
+.card h2 {
+  font-size: 14px; margin: 0; padding: 13px 16px; border-bottom: 1px solid var(--line);
+  font-weight: 600; display: flex; gap: 8px; align-items: baseline;
+}
+.card .body { padding: 16px; }
+.auth { width: 380px; padding: 22px; }
+.auth .brand { display: flex; gap: 8px; align-items: baseline; margin-bottom: 16px; font-size: 16px; }
+
+.tabs { display: flex; gap: 4px; margin-bottom: 18px; }
+.tabs button {
+  flex: 1; background: none; border: 1px solid transparent; padding: 8px; border-radius: 8px;
+  cursor: pointer; font: inherit; color: var(--muted);
+}
+.tabs button.on { background: var(--bg); border-color: var(--line); color: var(--text); font-weight: 600; }
+
+label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 14px; }
+input {
+  display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff;
+}
+input:focus { outline: 2px solid #cfe0fb; border-color: var(--accent); }
+
+.btn {
+  background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px;
+  cursor: pointer; font: inherit;
+}
+.btn.wide { width: 100%; padding: 10px; }
+.btn.sec { background: #eef1f5; color: var(--text); }
+.btn.danger { background: #fdeceb; color: var(--danger); }
+.btn.sm { padding: 4px 10px; font-size: 12.5px; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px; }
+th {
+  text-align: left; color: var(--muted); font-weight: 600; padding: 8px 10px;
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+td { padding: 9px 10px; border-bottom: 1px solid var(--line); }
+tbody tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Клітинка з кнопками: у вузькій колонці вони мають переноситись, а не вилазити */
+td.actions { text-align: right; white-space: normal; }
+td.actions .btn { margin: 2px 0 2px 4px; }
+/* Кнопка-піктограма: підпис показує сам браузер при наведенні */
+/* inline-flex тримає однакову висоту незалежно від того, є всередині число чи ні */
+.btn.icon {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 5px 6px; line-height: 1; vertical-align: middle; min-height: 26px;
+}
+/* ознака того, що на файл є діюче постійне посилання: залита кнопка, видно здалеку */
+.btn.icon.linked { background: var(--accent); color: #fff; }
+.btn.icon.linked:hover { background: #2559b4; }
+.btn.icon .count { font: 600 11px/1 system-ui, sans-serif; }
+.btn.icon svg { display: block; flex: none; }
+.card table { table-layout: auto; }
+
+.tag { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 11.5px; border: 1px solid var(--line); }
+.tag.ok { color: var(--ok); border-color: #cce7d6; background: #eaf6ee; }
+.tag.warn { color: var(--warn); border-color: #e8d8a8; background: #fdf8e9; }
+.tag.err { color: var(--danger); border-color: #f2cfcb; background: #fdeceb; }
+.tag.link { color: #fff; border-color: var(--accent); background: var(--accent); }
+
+.msg { padding: 11px 14px; border-radius: 9px; margin-bottom: 16px; font-size: 13px; }
+.msg.err { background: #fdeceb; color: var(--danger); border: 1px solid #f2cfcb; }
+.msg.warn { background: #fdf8e9; color: var(--warn); border: 1px solid #e8d8a8; }
+.msg.ok { background: #eaf6ee; color: var(--ok); border: 1px solid #cce7d6; }
+
+.keybox {
+  background: #0f1720; color: #e6edf3; padding: 14px; border-radius: 10px; margin: 14px 0;
+  display: flex; gap: 14px; align-items: center; justify-content: space-between;
+}
+.keybox p { margin: 0 0 8px; font-size: 12.5px; color: #b6c2cf; }
+.keybox code { color: #7ee787; word-break: break-all; }
+
+/* Підпис під головним значенням у клітинці: шлях на диску, квота тощо */
+.sub { font-size: 11.5px; }
+/* Заповнення квоти: червоніє, коли місця майже немає */
+.bar { background: #eef1f5; border-radius: 4px; height: 6px; overflow: hidden; min-width: 90px; margin-top: 4px; }
+.bar > i { display: block; height: 100%; background: var(--accent); }
+.bar > i.hot { background: var(--danger); }
+
+/* Форма адмінки: поля самі вкладаються в стільки колонок, скільки влізе */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; align-items: end; }
+.grid label { margin-bottom: 0; }
+
+dialog { border: 1px solid var(--line); border-radius: 12px; padding: 0; max-width: 460px; width: 92%; }
+dialog::backdrop { background: rgb(0 0 0 / 35%); }
+dialog h3 {
+  margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line);
+  font-size: 14px; display: flex; gap: 8px; align-items: baseline;
+}
+dialog .body { padding: 16px; }
+dialog .body label:last-child { margin-bottom: 0; }
+dialog .foot {
+  padding: 12px 16px; border-top: 1px solid var(--line);
+  display: flex; gap: 8px; justify-content: flex-end;
+}
+
+.row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.row label { margin-bottom: 0; }
+.row input { min-width: 140px; }
+
+select {
+  display: block; margin-top: 4px; font: inherit; color: var(--text); background: #fff;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+}
+select:disabled { color: var(--muted); background: var(--bg); }
+select.lang { margin-top: 0; padding: 5px 8px; font-size: 12.5px; }
+label.inline {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 10px;
+  font-size: 12.5px; color: var(--muted); cursor: pointer;
+}
+label.inline input { width: auto; margin: 0; }
+.pair { display: flex; gap: 6px; }
+.pair select:first-child { width: 72px; }

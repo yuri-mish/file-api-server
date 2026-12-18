@@ -1,0 +1,27 @@
+{
+  "name": "file-storage-service",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "build": "tsc",
+    "build:web": "npm --prefix web run build",
+    "deploy": "bash deploy.sh",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "archive:dry": "node --env-file-if-exists=.env -e \"import('./dist/jobs/archive.js').then(m=>m.runMonthlyArchive(true))\""
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "nodemailer": "^10.0.13",
+    "pg": "^8.12.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.7.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.6.0"
+  }
+}
