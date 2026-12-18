@@ -19,8 +19,12 @@ src/jobs/archive.ts     місячне архівування
 src/jobs/restore.ts     відновлення з архіву + витіснення кешу
 src/jobs/retention.ts   терміни, знищення, обрізання версій, GC, квоти
 src/index.ts            сервер + планувальник
-nginx.conf              X-Accel-Redirect, ліміти, rate limit
+src/logging/            структуровані логи (pino), traceId, маскування секретів
+nginx.conf              X-Accel-Redirect, ліміти, rate limit (шаблон для install.sh)
 web/                    кабінет клієнта /v1/app і адмінка /v1/admin (React)
+install.sh              встановлення на чистий сервер одним запуском
+Dockerfile, docker-compose.yml   образ і запуск контейнера
+deploy/                 хук розгортання (post-receive), logrotate
 ```
 
 ## Ключові рішення
@@ -65,62 +69,32 @@ POST /v1/files → uploadUrl
    purgeDeleted                    фізичне знищення
 ```
 
-## Встановлення на свій сервер (коротко)
+## Встановлення на свій сервер
 
-Потрібні: сервер з Ubuntu 22.04 / 24.04, домен для сховища (у прикладі `files.example.org`),
-Node.js 22.15+ і pm2 (`npm i -g pm2`).
+Потрібні: чистий сервер з Ubuntu 22.04 / 24.04, звичайний користувач з sudo (id 1000)
+і домен для сховища (у прикладі `files.example.org`), A-запис якого вже вказує на сервер.
 
 ```bash
-# 1. Програми
-sudo apt install -y git postgresql nginx certbot python3-certbot-nginx
-
-# 2. Код і збірка (сервер + веб-кабінет)
-git clone https://github.com/yuri-mish/file-api-server.git ~/file-api
-cd ~/file-api
-npm ci && npm run build
-(cd web && npm ci && npm run build)
-
-# 3. База
-sudo -u postgres createuser files -P              # придумати пароль бази
-sudo -u postgres createdb files -O files
-psql "postgres://files:ПАРОЛЬ@127.0.0.1/files" -f 001_schema.sql
-
-# 4. Теки для файлів
-sudo mkdir -p /srv/storage /srv/storage-cold
-sudo chown "$USER" /srv/storage /srv/storage-cold
-
-# 5. Налаштування: DATABASE_URL, PUBLIC_BASE, SIGN_KEYS, ADMIN_PASS
-cp .env.example .env && chmod 600 .env && nano .env
-
-# 6. Запуск з автостартом
-pm2 start dist/index.js --name file-api --node-args="--env-file=$PWD/.env"
-pm2 save && pm2 startup                           # виконати команду, яку надрукує pm2 startup
-curl -s http://127.0.0.1:8080/healthz
-
-# 7. HTTPS
-DOMAIN=files.example.org
-sudo certbot certonly --nginx -d "$DOMAIN"
-sed "s/files.example.com/$DOMAIN/g" nginx.conf | sudo tee /etc/nginx/sites-available/$DOMAIN >/dev/null
-sudo ln -s /etc/nginx/sites-available/$DOMAIN /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+bash <(curl -fsSL https://github.com/yuri-mish/file-api-server/raw/main/install.sh)
 ```
 
-Далі: `https://files.example.org/v1/admin` — адмінка (пароль `ADMIN_PASS`): бакети, клієнти, ключі.
+Скрипт питає домен і робить решту: Docker, PostgreSQL, nginx і сертифікат HTTPS,
+база з паролем і схема, ключ підпису посилань і пароль адмінки в `.env` (0600),
+тека `/srv/storage`, збірка і запуск контейнера, ротація логів. Наприкінці друкує
+адресу адмінки і пароль. Повторний запуск безпечний — ним же сервіс і оновлюється:
+зроблені кроки пропускаються, наявні паролі й ключі не перезаписуються.
+
+Далі: `https://files.example.org/v1/admin` — адмінка (бакети, клієнти, ключі);
 `https://files.example.org/v1/app` — кабінет, де клієнт сам заливає файли й ділиться посиланнями.
+Пошта клієнтам — необов'язково: `SMTP_*` у `~/file-api/.env`, потім `docker restart file-api`.
 
-Оновлення: `cd ~/file-api && git pull && npm ci && npm run build && (cd web && npm ci && npm run build) && pm2 restart file-api`.
+Як усе влаштовано: контейнер працює в мережі хоста на `127.0.0.1:32032` — так він бачить
+PostgreSQL на `127.0.0.1`, а назовні його видно лише через nginx. Файли лежать у `/srv/storage`
+(той самий шлях усередині контейнера): на нього вказують бакети в БД і `alias` у nginx,
+звідки nginx сам віддає байти (X-Accel-Redirect). Логи — `docker logs file-api` і `~/file-api/logs/out.jsonl`.
 
-Шлях до `.env` для pm2 — **абсолютний** (`$PWD/.env` вище): у cluster-режимі
-(`pm2 start ... -i 2`) воркер стартує з теки демона pm2, і відносний шлях дає `node: .env: not found`.
-Планувальник (архів, терміни, чистка) працює лише в інстансі 0.
-
-## Docker
-
-Замість pm2 можна запускати контейнером: `docker compose up -d --build` у теці проєкту
-(потрібні `.env` і тека `/srv/storage`). Контейнер працює в мережі хоста — так він бачить
-PostgreSQL на `127.0.0.1`, а nginx не потребує змін; файли монтуються за тим самим шляхом
-`/srv/storage`, на який вказують бакети в БД і `alias` у nginx.
-Розгортання з автоматичним відкатом — `deploy/post-receive` (хук bare-репозиторію на сервері).
+Розгортання з робочої машини через `git push` з перевіркою і автоматичним відкатом —
+`deploy/post-receive` (хук bare-репозиторію на сервері; шляхи в ньому під свій сервер).
 
 ## Логування
 

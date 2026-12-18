@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc",
     "build:web": "npm --prefix web run build",
-    "deploy": "bash deploy.sh",
+    "typecheck": "tsc --noEmit",
+    "deploy": "npm run typecheck && git push deploy main",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "archive:dry": "node --env-file-if-exists=.env -e \"import('./dist/jobs/archive.js').then(m=>m.runMonthlyArchive(true))\""
   },
