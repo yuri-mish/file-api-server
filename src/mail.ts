@@ -1,12 +1,16 @@
 import nodemailer from 'nodemailer';
 import { cfg } from './config.js';
 import { DEFAULT_LANG, isLang, type Lang } from './langs.js';
+import { getLogger } from './logging/logger.js';
+import { maskEmail } from './logging/redact.js';
+
+const log = getLogger('mail');
 
 // Перелік мов спільний із кабінетом — лежить у langs.ts
 export { LANGS, isLang } from './langs.js';
 
 const configured = Boolean(cfg.mail.host && cfg.mail.user);
-if (!configured) console.warn('[mail] SMTP не налаштовано — листи не надсилатимуться');
+if (!configured) log.warn({ op: 'mail.config' }, 'SMTP not configured, mail disabled');
 
 // Без налаштувань або в сухому режимі лист нікуди не йде, але код лишається тим самим
 const transporter = configured && !cfg.mail.dry
@@ -20,7 +24,7 @@ const transporter = configured && !cfg.mail.dry
   : nodemailer.createTransport({ jsonTransport: true });
 
 // pool тримає живі з'єднання; коли SMTP рве простійне, помилка не має валити процес
-transporter.on('error', (e) => console.error('[mail] транспорт:', e.message));
+transporter.on('error', (err) => log.error({ op: 'mail.transport', err }, 'SMTP transport error'));
 
 const from = cfg.mail.from || `"file-api" <${cfg.mail.user}>`;
 
@@ -115,9 +119,10 @@ export async function send(to: string, m: Message): Promise<boolean> {
   if (!configured) return false;
   try {
     await transporter.sendMail({ from, to, subject: m.subject, text: m.text, html: m.html });
+    log.info({ op: 'mail.send', outcome: 'ok', to: maskEmail(to), dry: cfg.mail.dry }, 'mail sent');
     return !cfg.mail.dry;
   } catch (e: any) {
-    console.error(`[mail] не вдалося надіслати на ${to}: ${e.message}`);
+    log.error({ op: 'mail.send', outcome: 'error', to: maskEmail(to), err: e }, 'mail failed');
     return false;
   }
 }

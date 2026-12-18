@@ -6,6 +6,9 @@ import { promisify } from 'node:util';
 import { cfg, pool } from '../config.js';
 import { abs, hotRelPath, ensureDir } from '../storage.js';
 import { extractMemberTo } from '../tarpack.js';
+import { getLogger } from '../logging/logger.js';
+
+const log = getLogger('restore');
 
 const sh = promisify(exec);
 
@@ -51,9 +54,9 @@ export async function runRestoreWorker() {
           where id = $1`,
         [r.id, relPath, cfg.restoreCacheDays]);
 
-      console.log(`[restore] версія ${r.id} відновлена з ${r.pack_name}`);
+      log.info({ op: 'restore.version', outcome: 'ok', versionId: r.id, fileId: r.file_id, pack: r.pack_name }, 'version restored');
     } catch (e: any) {
-      console.error(`[restore] версія ${r.id}: ${e.message}`);
+      log.error({ op: 'restore.version', outcome: 'error', versionId: r.id, fileId: r.file_id, pack: r.pack_name, err: e }, 'restore failed');
       await pool.query(`update file_versions set tier = 'archived' where id = $1`, [r.id]);
     }
   }
@@ -116,6 +119,6 @@ export async function evictRestored() {
         where id = $1`,
       [r.id, `archive/${r.pack_name}#${r.id}`]);
   }
-  if (rows.length) console.log(`[restore] витіснено ${rows.length} кешованих копій`);
+  if (rows.length) log.info({ op: 'restore.evict', evicted: rows.length }, 'restored copies evicted');
   return rows.length;
 }

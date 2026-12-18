@@ -1,0 +1,11 @@
+# Білий список: .env, logs/, node_modules і результати локальної збірки ніколи не мають потрапити в образ.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!web
+web/node_modules
+web/*.tsbuildinfo
+!001_schema.sql
+!002_migrate.sql

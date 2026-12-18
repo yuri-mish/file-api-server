@@ -5,6 +5,9 @@ import { promisify } from 'node:util';
 import { cfg, pool } from '../config.js';
 import { abs, blobRefCount } from '../storage.js';
 import { PackWriter, readMember, sha256File } from '../tarpack.js';
+import { getLogger } from '../logging/logger.js';
+
+const log = getLogger('archive');
 
 const sh = promisify(exec);
 
@@ -35,7 +38,8 @@ export async function runMonthlyArchive(dryRun = false) {
       [b.id, b.archive_after]);
 
     for (const mo of months) {
-      console.log(`[archive] ${b.name} ${mo.m}: ${mo.n} версій, ${fmt(mo.s)}`);
+      log.info({ op: 'archive.month', bucket: b.name, month: mo.m, versions: mo.n, bytes: Number(mo.s), dryRun },
+        `${b.name} ${mo.m}: ${mo.n} versions, ${fmt(mo.s)}`);
       if (dryRun) continue;
 
       const { rows: candidates } = await pool.query(
@@ -69,8 +73,8 @@ export async function runMonthlyArchive(dryRun = false) {
     }
   }
 
-  console.log(`[archive] готово за ${((Date.now() - started) / 1000) | 0}с: ` +
-    `${packsMade} пакетів, ${filesMoved} файлів, звільнено ${fmt(bytesFreed)}`);
+  log.info({ op: 'archive.run', outcome: 'ok', durationMs: Date.now() - started, packsMade, filesMoved, bytesFreed, dryRun },
+    `archive done: ${packsMade} packs, ${filesMoved} files, freed ${fmt(bytesFreed)}`);
   return { packsMade, filesMoved, bytesFreed };
 }
 
@@ -107,7 +111,7 @@ async function packBatch(
         packed.push(it.id);
       } catch (e: any) {
         // Один битий файл не має валити весь пакет
-        console.error(`[archive] пропущено версію ${it.id}: ${e.message}`);
+        log.error({ op: 'archive.member', versionId: it.id, pack: name, err: e }, 'version skipped');
         await pool.query(`update file_versions set tier = 'hot' where id = $1`, [it.id]);
       }
     }
@@ -146,7 +150,7 @@ async function packBatch(
       await sh(cmd, { timeout: 3600_000 });
       await pool.query(`update archive_packs set offsite_at = now() where id = $1`, [pack.id]);
     } else {
-      console.warn(`[archive] OFFSITE_CMD не задано — пакет ${name} лише на локальному диску`);
+      log.warn({ op: 'archive.offsite', pack: name }, 'OFFSITE_CMD not set, pack stays on local disk only');
     }
 
     // --- переносимо на холодний носій і звільняємо hot
@@ -185,16 +189,16 @@ async function packBatch(
         await fsp.rm(abs(bucket.root_path, hotPathOf(it.storage_path)), { force: true });
         freed += Number(it.size_bytes);
       } catch (e2: any) {
-        console.error(`[archive] не вдалось прибрати ${it.storage_path}: ${e2.message}`);
+        log.error({ op: 'archive.free', versionId: it.id, err: e2 }, 'could not remove hot copy');
       }
     }
 
-    console.log(`[archive] ${name}: ${result.entries.length} членів, ` +
-      `${fmt(result.packSize)} (стиснення ${ratio(items, result.packSize)})`);
+    log.info({ op: 'archive.pack', outcome: 'ok', pack: name, members: result.entries.length, bytes: result.packSize, freed,
+      ratio: ratio(items, result.packSize) }, `pack ${name} written`);
 
     return { moved: result.entries.length, freed };
   } catch (e: any) {
-    console.error(`[archive] пакет ${name} провалено: ${e.message}`);
+    log.error({ op: 'archive.pack', outcome: 'error', pack: name, err: e }, `pack ${name} failed`);
     await w.abort().catch(() => {});
     await pool.query(
       `update file_versions set tier = 'hot' where id = any($1::bigint[]) and tier = 'archiving'`,

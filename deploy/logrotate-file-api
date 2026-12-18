@@ -1,0 +1,19 @@
+# /etc/logrotate.d/file-api
+#
+# Ротація файлового журналу контейнера (LOG_FILE=/logs/out.jsonl -> ~/file-api/logs).
+# Журнал docker (json-file) ротує сам Docker: 10M x 3, див. docker-compose.yml.
+#
+# copytruncate — бо файл відкритий процесом у контейнері, а сигналу на
+# перевідкриття логу він не має.
+
+/home/deploy/file-api/logs/out.jsonl
+{
+    su deploy deploy
+    size 50M
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

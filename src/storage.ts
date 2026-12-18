@@ -5,6 +5,9 @@ import crypto from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { cfg, pool, Tx } from './config.js';
+import { getLogger } from './logging/logger.js';
+
+const log = getLogger('storage');
 
 // ------------------------------------------------------------
 // Розкладка на диску
@@ -227,7 +230,7 @@ export async function audit(entry: {
        entry.jti ?? null, entry.note ?? null],
     );
   } catch (e) {
-    console.error('audit write failed', e); // аудит не має ламати основний потік
+    log.error({ op: 'audit.write', auditOp: entry.op, fileId: entry.fileId, err: e }, 'audit write failed'); // аудит не має ламати основний потік
   }
 }
 

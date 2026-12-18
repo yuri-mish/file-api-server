@@ -1,6 +1,9 @@
 import fsp from 'node:fs/promises';
 import { cfg, pool } from '../config.js';
 import { abs } from '../storage.js';
+import { getLogger } from '../logging/logger.js';
+
+const log = getLogger('retention');
 
 /** 1. Термін зберігання минув → м'яке видалення. Щогодини. */
 export async function expireFiles() {
@@ -11,7 +14,7 @@ export async function expireFiles() {
       where expires_at is not null and expires_at < now()
         and deleted_at is null and legal_hold = false`,
     [cfg.purgeGraceDays]);
-  if (rowCount) console.log(`[retention] прострочено: ${rowCount}`);
+  if (rowCount) log.info({ op: 'retention.expire', expired: rowCount }, 'files expired');
   return rowCount;
 }
 
@@ -39,7 +42,7 @@ export async function purgeDeleted() {
     await pool.query(`delete from files where id = $1`, [f.id]); // cascade → file_versions → квота
     n++;
   }
-  if (n) console.log(`[retention] знищено назавжди: ${n}`);
+  if (n) log.info({ op: 'retention.purge', purged: n }, 'files purged');
   return n;
 }
 
@@ -68,7 +71,7 @@ export async function trimVersions() {
     await pool.query(`delete from file_versions where id = $1`, [v.id]);
     n++;
   }
-  if (n) console.log(`[retention] обрізано старих версій: ${n}`);
+  if (n) log.info({ op: 'retention.trim', trimmed: n }, 'old versions trimmed');
   return n;
 }
 
@@ -93,7 +96,7 @@ export async function gcUploads() {
     `update upload_sessions set state = 'failed', error = 'abandoned', finished_at = now()
       where state = 'pending' and started_at < now() - interval '24 hours'`);
   await pool.query(`delete from upload_sessions where started_at < now() - interval '30 days'`);
-  if (files || rowCount) console.log(`[gc] tmp: ${files}, покинутих сесій: ${rowCount}`);
+  if (files || rowCount) log.info({ op: 'retention.gc', tmpFiles: files, abandonedSessions: rowCount }, 'uploads gc');
   return { files, sessions: rowCount };
 }
 

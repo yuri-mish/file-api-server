@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import type { RequestHandler, Response } from 'express';
 import { cfg, pool } from './config.js';
 import { COOKIE, cookie, readSession } from './session.js';
+import { getLogger } from './logging/logger.js';
+import { enrichTrace } from './logging/context.js';
 
 /**
  * Ключі клієнтів лежать в api_keys як sha256. Валідний ключ кешується на хвилину,
@@ -41,6 +43,7 @@ export const requireApiKey: RequestHandler = async (req, res, next) => {
   if (bad) return res.status(403).json(bad);
 
   res.locals.client = hit.client;
+  enrichTrace({ client: hit.client });
   next();
 };
 
@@ -68,6 +71,7 @@ export const requireLogin: RequestHandler = async (req, res, next) => {
   if (!rows.length) return res.status(401).json({ error: 'not signed in', code: 'not_signed_in' });
 
   res.locals.client = rows[0].name;
+  enrichTrace({ client: rows[0].name });
   res.locals.account = rows[0];
   next();
 };
@@ -95,7 +99,7 @@ const adminHash = cfg.adminPass
   ? crypto.createHash('sha256').update(cfg.adminPass).digest()
   : null;
 
-if (!adminHash) console.warn('[auth] ADMIN_PASS не задано — /v1/admin/* вимкнено');
+if (!adminHash) getLogger('auth').warn({ op: 'auth.config' }, 'ADMIN_PASS not set, /v1/admin disabled');
 
 /** Authorization: Bearer <ADMIN_PASS> */
 export const requireAdmin: RequestHandler = (req, res, next) => {

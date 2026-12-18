@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+#
+# Хук розгортання file-api. Лежить у /home/deploy/repos/file-api.git/hooks/post-receive
+# і спрацьовує на `git push deploy main` з робочої машини.
+#
+# Послідовність: викласти код -> зібрати образ -> замінити контейнер -> healthz ->
+# smoke-тест шляху telegram-mcp (scripts/smoke-telegram.sh).
+# Якщо перевірка не проходить — автоматичний відкат на попередній комміт,
+# а якщо попереднього Docker-розгортання ще не було — назад на pm2.
+# Поки образ збирається, стара версія працює.
+#
+# Сам хук не оновлюється пушем: після зміни цього файлу скопіювати його на сервер.
+#
+# .env і logs/ не відстежуються git, тож checkout їх не чіпає. Файли — у /srv/storage, поза деревом.
+
+set -euo pipefail
+
+export PATH="/home/deploy/.nvm/versions/node/v22.23.2/bin:$PATH"
+
+GIT_REPO=/home/deploy/repos/file-api.git
+WORK=/home/deploy/file-api
+BRANCH=main
+APP=file-api
+IMAGE=file-api
+BASE=https://files.example.com
+STAMP="$WORK/.deployed-sha"
+
+# Усередині хука git нав'язує власні змінні — вони зламали б роботу з іншим деревом.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_QUARANTINE_PATH
+
+git_work() { git --git-dir="$GIT_REPO" --work-tree="$WORK" -c advice.detachedHead=false "$@"; }
+
+log() { printf '\033[36m==>\033[0m %s\n' "$*"; }
+err() { printf '\033[31m!!!\033[0m %s\n' "$*" >&2; }
+
+pm2_has_app() { pm2 describe "$APP" >/dev/null 2>&1; }
+
+# Кожен крок перевіряється явно: усередині функції, викликаної в умові if,
+# set -e не діє, тож без "|| return 1" невдала збірка дійшла б до перезапуску.
+build_and_restart() {
+  local sha=$1
+
+  # Версії до переходу на Docker: збірка й запуск через pm2.
+  if [ ! -f "$WORK/docker-compose.yml" ]; then
+    log 'версія без Docker, запускаю через pm2'
+    start_pm2_from_tree
+    return
+  fi
+
+  if docker image inspect "$IMAGE:$sha" >/dev/null 2>&1; then
+    log "образ $IMAGE:${sha:0:8} уже зібраний"
+  else
+    # Версія: major.minor з package.json + кількість комітів.
+    local majmin count version
+    majmin=$(git --git-dir="$GIT_REPO" show "$sha:package.json" | sed -n 's/^ *"version": *"\([0-9]*\.[0-9]*\)\..*/\1/p' | head -1)
+    count=$(git --git-dir="$GIT_REPO" rev-list --count "$sha")
+    version="${majmin:-0.0}.$count"
+    log "збірка образу, версія $version"
+    docker build --quiet --build-arg APP_VERSION="$version" --build-arg APP_COMMIT="${sha:0:8}" \
+      -t "$IMAGE:$sha" "$WORK" >/dev/null || { err 'збірка образу не вдалася'; return 1; }
+  fi
+  docker tag "$IMAGE:$sha" "$IMAGE:current" || { err 'docker tag не вдався'; return 1; }
+
+  # pm2-версія тримала б той самий порт (мережа хоста) і планувальник.
+  if pm2 pid "$APP" 2>/dev/null | grep -qE '^[1-9]'; then
+    log 'зупиняю pm2-версію'
+    pm2 stop "$APP" >/dev/null || { err 'pm2 stop не вдався'; return 1; }
+  fi
+
+  mkdir -p "$WORK/logs"
+  log "запуск контейнера $APP"
+  # --env-file /dev/null: інакше compose сам читає .env і друкує уривки значень із $.
+  ( cd "$WORK" && docker compose --env-file /dev/null --progress quiet up -d --no-build >/dev/null ) \
+    || { err 'docker compose up не вдався'; return 1; }
+  return 0
+}
+
+# pm2 із поточного дерева: сервер + веб-кабінет.
+start_pm2_from_tree() {
+  docker rm -f "$APP" >/dev/null 2>&1 || true
+  ( cd "$WORK" && npm ci --no-audit --no-fund >/dev/null ) || { err 'npm ci не вдався'; return 1; }
+  ( cd "$WORK/web" && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null ) || { err 'збірка веб не вдалася'; return 1; }
+  ( cd "$WORK" && npm run build >/dev/null ) || { err 'збірка не вдалася'; return 1; }
+  pm2 restart "$APP" >/dev/null || { err 'pm2 restart не вдався'; return 1; }
+}
+
+# Лишаємо образи поточної і попередньої версії — для миттєвого відкоту.
+prune_images() {
+  local tag
+  docker image ls "$IMAGE" --format '{{.Tag}}' | while read -r tag; do
+    case "$tag" in
+      current | "$1" | "${2:-$1}" | '<none>') ;;
+      *) docker image rm "$IMAGE:$tag" >/dev/null 2>&1 || true ;;
+    esac
+  done
+}
+
+health_ok() {
+  for attempt in $(seq 15); do
+    sleep 2
+    if curl -fsS --max-time 5 "$BASE/healthz" 2>/dev/null | grep -q '"ok":true'; then
+      log "healthz пройдено (спроба $attempt)"
+      return 0
+    fi
+  done
+  err 'healthz не відповідає'
+  return 1
+}
+
+# Той самий шлях, яким ходить telegram-mcp: створити, залити, підписати, завантажити, поділитися, видалити.
+smoke_ok() {
+  if BASE="$BASE" bash "$WORK/scripts/smoke-telegram.sh"; then
+    log 'smoke-тест шляху telegram пройдено'
+    return 0
+  fi
+  err 'smoke-тест шляху telegram не пройшов'
+  return 1
+}
+
+verify() { health_ok && smoke_ok; }
+
+while read -r _old new ref; do
+  if [ "$ref" != "refs/heads/$BRANCH" ]; then
+    log "гілка ${ref#refs/heads/} ігнорується, розгортається лише $BRANCH"
+    continue
+  fi
+
+  PREV=$(cat "$STAMP" 2>/dev/null || echo '')
+  log "розгортання ${new:0:8}${PREV:+ (поточний ${PREV:0:8})}"
+
+  git_work checkout -f "$new"
+
+  if build_and_restart "$new" && verify; then
+    printf '%s\n' "$new" > "$STAMP"
+    prune_images "$new" "$PREV"
+    log "готово: $(git --git-dir="$GIT_REPO" log -1 --format='%s' "$new")"
+  else
+    err 'розгортання не пройшло перевірку'
+    if [ -n "$PREV" ]; then
+      err "відкочуюсь на ${PREV:0:8}"
+      git_work checkout -f "$PREV"
+      if build_and_restart "$PREV" && verify; then
+        err 'відкат успішний, сервіс працює на попередній версії'
+      else
+        err 'ВІДКАТ ТЕЖ НЕ ВДАВСЯ — потрібне втручання вручну'
+      fi
+    elif pm2_has_app; then
+      # Перше розгортання в Docker: повертаємо pm2-процес, який працював до того
+      # (dist/ і public/ у дереві — від останньої pm2-збірки або щойно зібрані).
+      err 'попереднього Docker-розгортання немає — повертаю pm2'
+      docker rm -f "$APP" >/dev/null 2>&1 || true
+      if pm2 restart "$APP" >/dev/null && verify; then
+        err 'pm2-версія знову працює'
+      else
+        err 'pm2 ТЕЖ НЕ ПІДНЯВСЯ — потрібне втручання вручну'
+      fi
+    else
+      err 'немає попередньої версії для відкату'
+    fi
+    exit 1
+  fi
+done

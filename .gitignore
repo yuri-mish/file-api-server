@@ -10,3 +10,8 @@ public/app/
 .env
 .env.*
 !.env.example
+logs/
+.deployed-sha
+
+# Налаштування редактора
+.vscode/

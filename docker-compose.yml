@@ -1,0 +1,50 @@
+# Запускає хук deploy/post-receive. Образ збирається ним же: file-api:<sha>,
+# а тег current вказує на версію, що працює.
+name: file-api
+
+services:
+  file-api:
+    image: file-api:current
+    build: .
+    container_name: file-api
+    restart: unless-stopped
+    init: true
+    # Мережа хоста: PostgreSQL слухає лише localhost, а nginx шле на 127.0.0.1:32032 —
+    # так не треба відкривати PG для мережі Docker і чіпати конфіг nginx.
+    # Назовні порт не видно: сервер слухає лише 127.0.0.1 (BIND_HOST).
+    network_mode: host
+    environment:
+      # Сильніші за .env: node --env-file не перезаписує вже задані змінні.
+      PORT: '32032'
+      BIND_HOST: 127.0.0.1
+      LOG_FILE: /logs/out.jsonl
+    volumes:
+      # Файлом, а не через env_file: compose підставляє $ у значеннях і зіпсував би паролі,
+      # а секрети було б видно в docker inspect.
+      - ./.env:/run/file-api.env:ro
+      # Той самий шлях, що й на хості: nginx віддає файли з /srv/storage (X-Accel-Redirect),
+      # а в БД buckets.root_path = /srv/storage/<бакет>.
+      - /srv/storage:/srv/storage
+      - ./logs:/logs
+    # Ізоляція: код лише для читання, жодних привілеїв. Пише лише в /srv/storage і /logs.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 200
+    # Сервер дочікує незавершені аплоади до SHUTDOWN_GRACE_MS (25 с), Docker чекає трохи довше
+    stop_grace_period: 30s
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:32032/healthz']
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'

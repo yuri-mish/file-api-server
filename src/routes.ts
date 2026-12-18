@@ -13,6 +13,9 @@ import { clientAuth } from './auth.js';
 import { adminApi } from './admin.js';
 import { clientBuckets } from './clientBuckets.js';
 import { account } from './account.js';
+import { getLogger } from './logging/logger.js';
+
+const log = getLogger('routes');
 
 export const api = express.Router();
 // Адміністрування бакетів і ключів — окремим роутером, під паролем ADMIN_PASS
@@ -454,7 +457,7 @@ api.get('/s/:id', async (req, res) => {
 
   // лічильник звернень не має впливати на віддачу
   pool.query(`update share_links set hits = hits + 1, last_hit_at = now() where id = $1`, [s.id])
-    .catch((e) => console.error('share hit counter', e));
+    .catch((err) => log.error({ op: 'share.hits', err }, 'share hit counter failed'));
 
   await serveVersion(req, res, {
     fid: s.file_id, ver: s.version, inline: s.inline, act: s.author_id,
