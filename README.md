@@ -1,5 +1,7 @@
 # Файлове сховище (аналог GCS/S3 на власному залізі)
 
+**Українська** · [English](README.en.md)
+
 Node.js/TypeScript + PostgreSQL + nginx. Метадані — в Postgres, байти — на диску,
 посилання — підписані HMAC-токени без стану в БД.
 
