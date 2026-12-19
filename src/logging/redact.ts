@@ -35,9 +35,12 @@ export function fingerprint(value: string): string {
 /**
  * Шлях запиту для логу: токени в /v1/d/:token і /v1/upload/:token та id у /v1/s/:id
  * дають доступ до файлу самі по собі — замість них пишемо відбиток.
+ * У /v1/buckets/:b/upload ім'я файлу (у шляху чи ?name=) — персональні дані: теж відбиток.
  */
 export function safePath(p: string): string {
-  return p.replace(/^(\/v1\/(?:d|upload|s))\/([^/]+)/, (_m, prefix: string, secret: string) => `${prefix}/~${fingerprint(secret)}`);
+  return p
+    .replace(/^(\/v1\/(?:d|upload|s))\/([^/]+)/, (_m, prefix: string, secret: string) => `${prefix}/~${fingerprint(secret)}`)
+    .replace(/^(\/v1\/buckets\/[^/?]+\/upload)([/?].+)$/, (_m, prefix: string, rest: string) => `${prefix}/~${fingerprint(rest)}`);
 }
 
 /** Адреса пошти: перша літера і домен (a***@example.org). */

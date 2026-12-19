@@ -23,6 +23,8 @@ api.use('/admin', adminApi);
 // Керування файлами — лише клієнти з ключем з api_keys. /upload/:token і /d/:token лишаються публічними.
 // Клієнт бачить тільки бакети, де buckets.client = його ім'я з ключа (res.locals.client).
 api.use('/files', clientAuth);
+// Заливка одним запитом: створити файл, прийняти байти, повернути посилання (до роутера бакетів)
+api.put('/buckets/:bucket/upload{/:name}', clientAuth, (req, res) => directUpload(req, res));
 api.use('/buckets', clientAuth, clientBuckets);
 // Кабінет клієнта в браузері: реєстрація, вхід, ключ, свої бакети (сесія в cookie)
 api.use('/account', account);
@@ -63,40 +65,72 @@ const uuidOrEmpty = (v: unknown) => v == null || (typeof v === 'string' && UUID_
 // ============================================================
 // 1. Створення логічного файлу + посилання на завантаження
 // ============================================================
+interface CreatedFile { id: string; key: string; expires_at: Date | null; max_object_bytes: string }
+
+/**
+ * Порожній логічний файл у бакеті клієнта. Немає такого бакета (або він чужий) — null.
+ * Один запит замість begin/select/insert/commit: вставка одна, транзакція нічого не додає.
+ */
+async function createFile(client: string, p: {
+  bucket: string; originalName: string; key?: string; comment?: string; meta?: unknown; tags?: unknown;
+  ownerRef?: string; authorId?: string; expiresAt?: string;
+}): Promise<CreatedFile | null> {
+  const logicalKey = p.key ?? `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}`;
+  // Немає такого бакета → CTE b порожній → insert не спрацьовує → нуль рядків.
+  const { rows } = await pool.query(
+    `with b as (
+       select id, default_ttl, max_object_bytes from buckets
+        where name = $1 and client = $10
+     ), ins as (
+       insert into files (bucket_id, key, original_name, comment, meta, tags,
+                          owner_ref, author_id, expires_at)
+       select b.id, $2, $3, $4, coalesce($5::jsonb,'{}'), coalesce($6::text[],'{}'), $7, $8,
+              coalesce($9::timestamptz,
+                       case when b.default_ttl is null then null else now() + b.default_ttl end)
+         from b
+       returning id, key, expires_at
+     )
+     select ins.id, ins.key, ins.expires_at, b.max_object_bytes from ins, b`,
+    [p.bucket, logicalKey, p.originalName, p.comment ?? null, p.meta ?? null, p.tags ?? null,
+     p.ownerRef ?? null, p.authorId ?? null, p.expiresAt ?? null, client],
+  );
+  return rows[0] ?? null;
+}
+
+const MAX_DOWNLOAD_TTL = 86400 * 7;
+
+/**
+ * Підписане посилання на читання. Посилання не зберігається ніде, тож його можна
+ * видати й до заливки: поки байтів немає, воно відповідає 404.
+ */
+function downloadLink(fid: string, ttlSec: number, o: { ver?: number; inline?: boolean; act?: string } = {}) {
+  const g = newGrant('get', fid, Math.min(ttlSec, MAX_DOWNLOAD_TTL), {
+    ver: o.ver ?? undefined, dl: o.inline ? 0 : 1, act: o.act,
+  });
+  return { url: `${cfg.publicBase}/v1/d/${sign(g)}`, expiresAt: new Date(g.exp * 1000).toISOString() };
+}
+
+const validTtl = (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) >= 1);
+
 api.post('/files', json, async (req: Request, res: Response) => {
   const {
     bucket, key, originalName, comment, meta, tags, ownerRef, authorId,
-    ttlSeconds, maxBytes, expiresAt,
+    ttlSeconds, maxBytes, expiresAt, download,
   } = req.body ?? {};
 
   if (!bucket || !originalName) {
     return res.status(400).json({ error: 'bucket and originalName are required', code: 'fields_required' });
   }
   if (!uuidOrEmpty(authorId)) return res.status(400).json({ error: 'authorId must be a uuid', code: 'invalid_author' });
+  if (download != null && (typeof download !== 'object' || !validTtl(download.ttlSeconds))) {
+    return res.status(400).json({ error: 'download.ttlSeconds must be a positive integer (max 604800)', code: 'invalid_ttl' });
+  }
 
-  const logicalKey = key ?? `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}`;
-
-  // Один запит замість begin/select/insert/commit: вставка одна, транзакція нічого не додає.
-  // Немає такого бакета → CTE b порожній → insert не спрацьовує → нуль рядків → 404.
   let f;
   try {
-    f = (await pool.query(
-      `with b as (
-         select id, default_ttl, max_object_bytes from buckets
-          where name = $1 and client = $10
-       ), ins as (
-         insert into files (bucket_id, key, original_name, comment, meta, tags,
-                            owner_ref, author_id, expires_at)
-         select b.id, $2, $3, $4, coalesce($5::jsonb,'{}'), coalesce($6::text[],'{}'), $7, $8,
-                coalesce($9::timestamptz,
-                         case when b.default_ttl is null then null else now() + b.default_ttl end)
-           from b
-         returning id, key, expires_at
-       )
-       select ins.id, ins.key, ins.expires_at, b.max_object_bytes from ins, b`,
-      [bucket, logicalKey, originalName, comment ?? null, meta ?? null, tags ?? null,
-       ownerRef ?? null, authorId ?? null, expiresAt ?? null, res.locals.client],
-    )).rows[0];
+    f = await createFile(res.locals.client, {
+      bucket, key, originalName, comment, meta, tags, ownerRef, authorId, expiresAt,
+    });
   } catch (e: any) {
     if (e.code === '23505') return res.status(409).json({ error: 'key already exists', code: 'object_key_exists' });
     throw e;
@@ -106,6 +140,11 @@ api.post('/files', json, async (req: Request, res: Response) => {
   const limit = Math.min(Number(maxBytes ?? f.max_object_bytes), Number(f.max_object_bytes));
   const g = newGrant('put', f.id, Number(ttlSeconds ?? cfg.uploadTtl), { max: limit, act: authorId });
 
+  // download: {} — одразу й посилання на читання, щоб не робити окремий /sign після заливки
+  const dl = download != null
+    ? downloadLink(f.id, Number(download.ttlSeconds ?? cfg.downloadTtl), { inline: !!download.inline, act: authorId })
+    : null;
+
   res.status(201).json({
     id: f.id,
     key: f.key,
@@ -113,8 +152,91 @@ api.post('/files', json, async (req: Request, res: Response) => {
     uploadUrl: `${cfg.publicBase}/v1/upload/${sign(g)}`,
     maxBytes: limit,
     expiresIn: g.exp - Math.floor(Date.now() / 1000),
+    ...(dl ? { downloadUrl: dl.url, downloadExpiresAt: dl.expiresAt } : {}),
   });
 });
+
+// ============================================================
+// 1а. Заливка одним запитом (сервер-сервер, скрипти):
+//     PUT /v1/buckets/:bucket/upload/:name  або  .../upload?name=...
+//     тіло — байти; ?link=<сек> (0 — без посилання), ?inline=1; Idempotency-Key — повтор без дубля
+// ============================================================
+const IDEM_RE = /^[\x21-\x7e]{1,200}$/;
+
+/** Стабільний uuid з рядка: той самий Idempotency-Key того самого клієнта → той самий jti. */
+function uuidFrom(s: string): string {
+  const h = crypto.createHash('sha256').update(s).digest();
+  h[6] = (h[6] & 0x0f) | 0x80; // версія 8 (власна схема)
+  h[8] = (h[8] & 0x3f) | 0x80; // варіант RFC 4122
+  const x = h.subarray(0, 16).toString('hex');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+}
+
+/** Порожній файл, що так і не отримав байтів, — прибираємо, щоб не висів у бакеті. */
+const dropEmpty = (fid: string) =>
+  pool.query(`delete from files where id = $1 and current_ver is null`, [fid]).catch((err) => {
+    log.warn({ err, fileId: fid }, 'empty file cleanup failed');
+  });
+
+async function directUpload(req: Request, res: Response) {
+  const q = flat(req.query);
+  const name = String(req.params.name ?? q.name ?? '').trim();
+  if (!name || name.length > 255 || /[\u0000-\u001f\u007f/\\]/.test(name)) {
+    return res.status(400).json({ error: 'file name is required (path /upload/<name> or ?name=), up to 255 chars, no slashes', code: 'invalid_name' });
+  }
+  const linkTtl = int(q.link, cfg.downloadTtl, 0, MAX_DOWNLOAD_TTL);
+  const inline = q.inline === '1' || q.inline === 'true';
+  const client: string = res.locals.client;
+  const withLink = (fid: string) => {
+    if (!linkTtl) return {};
+    const l = downloadLink(fid, linkTtl, { inline });
+    return { url: l.url, urlExpiresAt: l.expiresAt };
+  };
+
+  let jti: string = crypto.randomUUID();
+  const idem = req.headers['idempotency-key'];
+  if (idem !== undefined) {
+    if (typeof idem !== 'string' || !IDEM_RE.test(idem)) {
+      return res.status(400).json({ error: 'Idempotency-Key: 1-200 printable ASCII chars', code: 'invalid_idempotency_key' });
+    }
+    jti = uuidFrom(`${client}\n${idem}`);
+    const s = (await pool.query(
+      `select s.state, s.file_id, s.version, s.size_bytes, s.sha256, f.expires_at
+         from upload_sessions s join files f on f.id = s.file_id
+        where s.jti = $1 and f.deleted_at is null`, [jti])).rows[0];
+    if (s?.state === 'completed') {
+      return res.status(200).json({
+        id: s.file_id, version: s.version, size: Number(s.size_bytes), sha256: s.sha256.toString('hex'),
+        idempotent: true, storedUntil: s.expires_at, ...withLink(s.file_id),
+      });
+    }
+    if (s?.state === 'pending') return res.status(409).json({ error: 'upload already in progress', code: 'upload_in_progress' });
+    // failed-сесій не лишається: їхній порожній файл видаляється разом із сесією (cascade)
+  }
+
+  const f = await createFile(client, { bucket: req.params.bucket as string, originalName: name });
+  if (!f) return res.status(404).json({ error: 'no such bucket', code: 'bucket_not_found' });
+
+  const g = newGrant('put', f.id, cfg.uploadTtl, { jti, max: Number(f.max_object_bytes) });
+  let r: UploadResult;
+  try {
+    r = await acceptUpload(req, g);
+  } catch (e) {
+    await dropEmpty(f.id);
+    throw e;
+  }
+  if (r.status >= 300 || r.body.idempotent) {
+    // помилка — або паралельний запит з тим самим ключем устиг першим: наш файл зайвий
+    await dropEmpty(f.id);
+    if (r.status >= 300) return res.status(r.status).json(r.body);
+  }
+  const fid = r.body.id as string;
+  res.status(r.status).json({
+    ...r.body,
+    storedUntil: fid === f.id ? f.expires_at : undefined,
+    ...withLink(fid),
+  });
+}
 
 // ============================================================
 // 2. Посилання на перезапис існуючого файлу
@@ -145,7 +267,17 @@ api.put('/upload/:token', async (req, res) => {
     return res.status(e.code ?? 403).json({ error: e.message, code: 'invalid_token' });
   }
   if (g.op !== 'put') return res.status(403).json({ error: 'token is not an upload grant', code: 'wrong_token_op' });
+  const r = await acceptUpload(req, g);
+  res.status(r.status).json(r.body);
+});
 
+type UploadResult = { status: number; body: Record<string, unknown> };
+
+/**
+ * Приймає тіло запиту як нову версію файлу g.fid. Спільне для /upload/:token і заливки
+ * одним запитом. Та сама сесія (jti) не створює другу версію.
+ */
+async function acceptUpload(req: Request, g: Grant): Promise<UploadResult> {
   // --- ідемпотентність: та сама сесія не створює другу версію
   const claim = await pool.query(
     `insert into upload_sessions (jti, file_id, client_ip) values ($1,$2,$3)
@@ -155,13 +287,13 @@ api.put('/upload/:token', async (req, res) => {
   if (!claim.rows.length) {
     const s = (await pool.query(`select * from upload_sessions where jti = $1`, [g.jti])).rows[0];
     if (s.state === 'completed') {
-      return res.status(200).json({
-        id: g.fid, version: s.version, size: Number(s.size_bytes),
+      return { status: 200, body: {
+        id: s.file_id, version: s.version, size: Number(s.size_bytes),
         sha256: s.sha256.toString('hex'), idempotent: true,
-      });
+      } };
     }
-    if (s.state === 'pending') return res.status(409).json({ error: 'upload already in progress', code: 'upload_in_progress' });
-    return res.status(409).json({ error: 'this upload token was already used and failed', code: 'upload_failed_before' });
+    if (s.state === 'pending') return { status: 409, body: { error: 'upload already in progress', code: 'upload_in_progress' } };
+    return { status: 409, body: { error: 'this upload token was already used and failed', code: 'upload_failed_before' } };
   }
 
   const meta = (await pool.query(
@@ -172,7 +304,7 @@ api.put('/upload/:token', async (req, res) => {
 
   if (!meta) {
     await fail(g.jti, 'file not found');
-    return res.status(404).json({ error: 'file not found', code: 'file_not_found' });
+    return { status: 404, body: { error: 'file not found', code: 'file_not_found' } };
   }
 
   const hardMax = Math.min(g.max ?? Infinity, Number(meta.max_object_bytes));
@@ -181,7 +313,7 @@ api.put('/upload/:token', async (req, res) => {
   const declaredLen = Number(req.headers['content-length'] ?? 0);
   if (declaredLen && declaredLen > hardMax) {
     await fail(g.jti, 'content-length exceeds limit');
-    return res.status(413).json({ error: `max ${hardMax} bytes`, code: 'too_large', maxBytes: hardMax });
+    return { status: 413, body: { error: `max ${hardMax} bytes`, code: 'too_large', maxBytes: hardMax } };
   }
 
   let received;
@@ -190,7 +322,7 @@ api.put('/upload/:token', async (req, res) => {
   } catch (e: any) {
     await fail(g.jti, e.message);
     if (e instanceof SizeLimitError) {
-      return res.status(413).json({ error: e.message, code: 'too_large', maxBytes: hardMax });
+      return { status: 413, body: { error: e.message, code: 'too_large', maxBytes: hardMax } };
     }
     throw e;
   }
@@ -214,13 +346,13 @@ api.put('/upload/:token', async (req, res) => {
       await commitTmp(received.tmpPath, finalAbs);
     }
 
-    const v = (await client.query(
+    await client.query(
       `insert into file_versions (file_id, version, storage_path, size_bytes, sha256,
                                   declared_mime, detected_mime, is_linked, author_id)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [meta.id, nextVer, relPath, received.size, received.sha256,
        declaredMime, received.detectedMime, linked, g.act ?? null],
-    )).rows[0];
+    );
 
     await client.query(`update files set current_ver = $2 where id = $1`, [meta.id, nextVer]);
 
@@ -235,22 +367,22 @@ api.put('/upload/:token', async (req, res) => {
     await audit({ fileId: meta.id, version: nextVer, op: 'put', actorId: g.act,
                   ip: ip(req), ua: ua(req), bytes: received.size, status: 201, jti: g.jti });
 
-    res.status(201).json({
+    return { status: 201, body: {
       id: meta.id, version: nextVer, size: received.size,
       sha256: received.sha256.toString('hex'),
       mime: received.detectedMime, deduplicated: linked,
-    });
+    } };
   } catch (e: any) {
     await client.query('rollback').catch(() => {});
     await fsp.rm(received.tmpPath, { force: true });
     await fsp.rm(finalAbs, { force: true }).catch(() => {});
     await fail(g.jti, e.message);
-    if (e instanceof QuotaError) return res.status(413).json({ error: e.message, code: 'quota_exceeded' });
+    if (e instanceof QuotaError) return { status: 413, body: { error: e.message, code: 'quota_exceeded' } };
     throw e;
   } finally {
     client.release();
   }
-});
+}
 
 async function fail(jti: string, error: string) {
   await pool.query(
@@ -271,19 +403,12 @@ api.post('/files/:id/sign', json, async (req, res) => {
   if (!rows.length) return res.status(404).json({ error: 'not found', code: 'not_found' });
 
   const asked = req.body?.ttlSeconds;
-  if (asked !== undefined && (!Number.isInteger(asked) || asked < 1)) {
+  if (!validTtl(asked)) {
     return res.status(400).json({ error: 'ttlSeconds must be a positive integer (max 604800)', code: 'invalid_ttl' });
   }
-  const ttl = Math.min(Number(asked ?? cfg.downloadTtl), 86400 * 7);
-  const g = newGrant('get', rows[0].id, ttl, {
-    ver: req.body?.version ?? undefined,
-    dl: req.body?.inline ? 0 : 1,
-    act: req.body?.authorId,
-  });
-  res.json({
-    url: `${cfg.publicBase}/v1/d/${sign(g)}`,
-    expiresAt: new Date(g.exp * 1000).toISOString(),
-  });
+  res.json(downloadLink(rows[0].id, Number(asked ?? cfg.downloadTtl), {
+    ver: req.body?.version ?? undefined, inline: !!req.body?.inline, act: req.body?.authorId,
+  }));
 });
 
 // ============================================================

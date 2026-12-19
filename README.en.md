@@ -148,6 +148,26 @@ curl -H "$AUTH" "host/v1/files?ownerRef=order:8812"
 psql -c "select id, original_name from files where meta @> '{\"counterparty\":\"Acme Logistics\"}'"
 ```
 
+### In short: upload in one request
+
+For server-to-server use and scripts (this is how telegram-mcp works): the file is created, the bytes
+are accepted and the response carries a ready read link. Limits, quota, MIME checks and deduplication are the same.
+
+```bash
+curl -T invoice.pdf -H "$AUTH" --url-query "name=Invoice 112.pdf" --url-query link=86400 host/v1/buckets/docs/upload
+# or the name in the path (URL-encoded UTF-8): host/v1/buckets/docs/upload/invoice-112.pdf?link=86400
+# → 201 {"id":"…","size":48213,"sha256":"…","mime":"application/pdf","url":"host/v1/d/…",
+#        "urlExpiresAt":"…","storedUntil":"…"}
+```
+
+- `?link=<sec>` sets the link lifetime (default `DOWNLOAD_TTL`, max 7 days), `?link=0` returns no link; `?inline=1` opens it in the browser.
+- `Idempotency-Key: <string>`: repeating the same request (dropped connection, timeout) does not create a second file; the answer is 200 with the same `id` and a fresh link.
+- A failed upload leaves no empty file in the bucket.
+
+If the bytes are uploaded by someone without the key (a browser, Claude via `curl -T`), use `POST /v1/files` with
+`"download":{"ttlSeconds":86400}`: the response then carries `downloadUrl` next to `uploadUrl`.
+It answers 404 until the upload and serves the file after it; no separate `/sign` is needed.
+
 ## Operations
 
 | What to check | Query |

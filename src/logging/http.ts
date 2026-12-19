@@ -60,6 +60,12 @@ export function requestLogMiddleware(): RequestHandler {
 export function errorMiddleware() {
   const log = getLogger('http');
   return (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    // Помилки клієнта від express (зламане %-кодування в шляху, завеликий JSON) — не наш збій
+    const status = (err as { status?: unknown })?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      if (!res.headersSent) res.status(status).json({ error: 'bad request', code: 'bad_request' });
+      return;
+    }
     log.error({ op: 'http.unhandled', err }, 'unhandled error');
     if (res.headersSent) return;
     res.status(500).json({ error: 'internal error', code: 'internal' });

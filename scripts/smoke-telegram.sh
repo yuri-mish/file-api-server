@@ -68,5 +68,53 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -XDELETE "$BASE/v1/files/$id" \
   -H "authorization: Bearer $KEY" -H "x-request-id: $rid")
 [ "$code" = 200 ] && ok "DELETE 200 (тестовий файл прибрано)" || bad "DELETE $code"
 
+fetch_ok() { # $1 — посилання, $2 — підпис: 200 і той самий sha256
+  local c g
+  c=$(curl -sS -o "$tmp/x.bin" -w '%{http_code}' --max-redirs 0 -H "x-request-id: $rid" "$1")
+  g=$(sha256sum "$tmp/x.bin" | cut -d' ' -f1)
+  [ "$c" = 200 ] && [ "$g" = "$want" ] && ok "$2: 200, sha256 збігся" || bad "$2: $c"
+}
+del() { curl -sS -o /dev/null -w '%{http_code}' -XDELETE "$BASE/v1/files/$1" -H "authorization: Bearer $KEY" -H "x-request-id: $rid"; }
+
+# --- посилання на читання одразу при створенні (download: {...})
+code=$(curl -sS -o "$tmp/create2" -w '%{http_code}' -XPOST "$BASE/v1/files" \
+  -H "authorization: Bearer $KEY" -H 'content-type: application/json' -H "x-request-id: $rid" \
+  -d "{\"bucket\":\"$BUCKET\",\"originalName\":\"smoke-test-2.bin\",\"download\":{\"ttlSeconds\":300}}")
+id2=$(json id < "$tmp/create2" 2>/dev/null || true)
+up2=$(json uploadUrl < "$tmp/create2" 2>/dev/null || true)
+dl2=$(json downloadUrl < "$tmp/create2" 2>/dev/null || true)
+if [ "$code" = 201 ] && [ -n "$dl2" ]; then
+  ok "POST /v1/files з download: є downloadUrl"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' "$dl2")
+  [ "$code" = 404 ] && ok "downloadUrl до заливки: 404" || bad "downloadUrl до заливки: $code (чекали 404)"
+  curl -sS -o /dev/null -T "$tmp/payload.bin" -H "x-request-id: $rid" "$up2"
+  fetch_ok "$dl2" "downloadUrl після заливки"
+else
+  bad "POST /v1/files з download: $code, downloadUrl='${dl2:+є}'"
+fi
+[ -n "$id2" ] && { [ "$(del "$id2")" = 200 ] && ok "DELETE (2)" || bad "DELETE (2)"; }
+
+# --- заливка одним запитом + повтор з тим самим Idempotency-Key
+direct="$BASE/v1/buckets/$BUCKET/upload/smoke-direct.bin?link=300"
+code=$(curl -sS -o "$tmp/d1" -w '%{http_code}' -T "$tmp/payload.bin" \
+  -H "authorization: Bearer $KEY" -H "idempotency-key: $rid" -H "x-request-id: $rid" "$direct")
+id3=$(json id < "$tmp/d1" 2>/dev/null || true)
+url3=$(json url < "$tmp/d1" 2>/dev/null || true)
+if [ "$code" = 201 ] && [ -n "$url3" ]; then
+  ok "PUT /v1/buckets/…/upload/<name> 201, є url"
+  fetch_ok "$url3" "url із заливки одним запитом"
+  code=$(curl -sS -o "$tmp/d2" -w '%{http_code}' -T "$tmp/payload.bin" \
+    -H "authorization: Bearer $KEY" -H "idempotency-key: $rid" -H "x-request-id: $rid" "$direct")
+  [ "$code" = 200 ] && [ "$(json id < "$tmp/d2")" = "$id3" ] && ok "повтор з Idempotency-Key: 200, той самий id" || bad "повтор з Idempotency-Key: $code"
+else
+  bad "PUT /v1/buckets/…/upload/<name> $code"
+fi
+[ -n "$id3" ] && { [ "$(del "$id3")" = 200 ] && ok "DELETE (3)" || bad "DELETE (3)"; }
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' -T "$tmp/payload.bin" -H "authorization: Bearer $KEY" "$BASE/v1/buckets/$BUCKET/upload")
+[ "$code" = 400 ] && ok "заливка без імені: 400" || bad "заливка без імені: $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -T "$tmp/payload.bin" "$BASE/v1/buckets/$BUCKET/upload/x.bin")
+[ "$code" = 401 ] && ok "заливка без ключа: 401" || bad "заливка без ключа: $code"
+
 if (( fail )); then echo 'РЕЗУЛЬТАТ: є збої'; exit 1; fi
 echo 'РЕЗУЛЬТАТ: усе гаразд'
